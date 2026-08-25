@@ -1,0 +1,33 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+.vscode/
+
+# 🔒 أسرار حقيقية — لا تدخل المستودع أبداً.
+# مفاتيح Firebase وCloudinary للعميل ليست أسراراً (انظر firebase_options.dart)،
+# لكن مفاتيح التوقيع أسرارٌ فعلية: من يملكها ينشر تحديثاً باسم المحل.
+android/key.properties
+*.jks
+*.keystore
+.env
+.env.local
+
+# مخرجات البناء
+windows/flutter/ephemeral/
+android/.gradle/
+android/local.properties
+storefront/node_modules/
+storefront/dist/
+storefront/.env.local
+
+# مصدر الشعار الكبير يبقى — يحتاجه tool/generate_icons.dart
+
+# مخرجات أدوات الشعار — تُولَّد من tool/assets/logo_source.png
+/storefront/node_modules/
+/storefront/dist/
+/build/installer/

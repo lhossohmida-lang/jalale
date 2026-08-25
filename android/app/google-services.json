@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "291163202127",
+    "project_id": "jalale-e5612",
+    "storage_bucket": "jalale-e5612.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:291163202127:android:1b84681c404186fc7fc03a",
+        "android_client_info": {
+          "package_name": "jalale.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCFNGmFtgjTx5Um5YIIyTmIX64kIU8DL3k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,179 @@
+rules_version = '2';
+
+// قواعد أمان محل التقسيط.
+//
+// ⚠️ **الدوال داخل كتلة `match` لا خارجها.**
+//
+// لو نُقلت الدوال إلى المستوى الأعلى (خارج `match /databases/{database}/…`)
+// فإن الترجمة تُخرج تحذير `Invalid variable name: database`. التحذير يبدو
+// بريئاً لكن معناه أن `exists()` و`get()` **معطّلتان**: كل نداء يرجع خطأً
+// صامتاً، فتفشل `belongsToStore` دائماً و**يفقد كل العمال صلاحياتهم بلا أي
+// رسالة**. صاحب المحل يعمل بحسابه فلا يلاحظ، والعمال يجدون كل شيء فارغاً.
+//
+// آخر نسخة يجب أن تُترجم **بلا هذا التحذير**.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // صاحب المحل: uid == storeId (يُنشأ هكذا عند إنشاء المحل).
+    // العامل: له مستند في stores/{storeId}/users/{uid}.
+    function belongsToStore(storeId) {
+      return signedIn() && (
+        request.auth.uid == storeId ||
+        exists(/databases/$(database)/documents/stores/$(storeId)/users/$(request.auth.uid))
+      );
+    }
+
+    function isStoreOwner(storeId) {
+      return signedIn() && request.auth.uid == storeId;
+    }
+
+    // ————— خريطة الدخول —————
+    match /user_store_map/{uid} {
+      // صاحب المستند يقرأ خريطته ويكتبها.
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow update: if signedIn() && request.auth.uid == uid;
+
+      // الإنشاء: إمّا لنفسه (إنشاء محل جديد)، أو صاحبُ محلٍّ يُنشئ لعامله.
+      // الحقول محصورة بـ hasOnly حتى لا يُهرَّب حقل يمنح صلاحية.
+      allow create: if signedIn() && (
+        request.auth.uid == uid ||
+        (
+          request.resource.data.keys().hasOnly(['storeId', 'role']) &&
+          request.resource.data.role == 'employee' &&
+          request.resource.data.storeId == request.auth.uid
+        )
+      );
+
+      // 🔒 **قاعدة الحذف — لا تنسها.**
+      //
+      // العطب الحقيقي: نسيانها جعل حذف العامل يفشل **دائماً** برسالة
+      // `permission-denied` مضلِّلة توحي بأن القواعد لم تُنشر أصلاً، فيعيد
+      // المطوّر نشر قواعد منشورة مراراً ويبحث في المكان الخطأ.
+      //
+      // الشرط: صاحب المحل وحده يحذف خريطة عامله.
+      allow delete: if signedIn() && (
+        request.auth.uid == uid ||
+        resource.data.storeId == request.auth.uid
+      );
+    }
+
+    // ————— بيانات المحل: خاصّة تماماً —————
+    // طلب HTTP غير مصادَق على أي مسار تحتها يجب أن يرجع **403**.
+    match /stores/{storeId} {
+      allow read, write: if belongsToStore(storeId);
+
+      match /users/{uid} {
+        allow read: if belongsToStore(storeId);
+        // صاحب المحل وحده يعدّل الصلاحيات والرواتب؛ العامل يعدّل مستنده
+        // (حقل «اسمي في السجل») ولا يستطيع منح نفسه أقساماً — لأن الكتابة
+        // الكاملة محصورة بالمالك.
+        allow write: if isStoreOwner(storeId) ||
+          (belongsToStore(storeId) && request.auth.uid == uid &&
+           request.resource.data.role == resource.data.role &&
+           request.resource.data.sections == resource.data.sections);
+      }
+
+      match /{document=**} {
+        allow read, write: if belongsToStore(storeId);
+      }
+    }
+
+    // ————— 🚫 المرآة العامة: يقرؤها أي زائر على الإنترنت —————
+    //
+    // قائمة الحقول أدناه **نسخة طبق الأصل** من `publicProductFields` في
+    // lib/models/product.dart، ومن `storefrontFields` في store_settings.dart.
+    // اختبار `public_mirror_test.dart` يقارن القائمتين بهذا الملف حرفياً:
+    // إضافة حقل في الكود بلا إضافته هنا تُسقط الاختبار قبل أن تُسرّب شيئاً.
+    //
+    // **ممنوع في المنتجات**: سعر الشراء، المورّد، الباركود، الكميات.
+    // **ممنوع في هوية المتجر**: تجزئة الرقم السرّي (تُفتح بالقوة الغاشمة على
+    // أربعة أرقام في ثوانٍ)، أي إعداد داخلي، والشعار (ثقيل — للموقع نسخته).
+    match /publicCatalog/{storeId} {
+      allow read: if true;
+      allow write: if belongsToStore(storeId);
+
+      match /products/{productId} {
+        allow read: if true;
+        // 🔒 **`create, update` لا `write`.**
+        //
+        // العطب الذي دُفع ثمنه: `write` تشمل **الحذف**، وفي الحذف يكون
+        // `request.resource` فارغاً فتفشل `hasOnly` حتماً. النتيجة أن كل
+        // حذف للمرآة يُرفض — ومنتجٌ جديد غير منشور يُحذف مرآته في نفس دفعة
+        // إنشائه، فتُرفض **الدفعة كلّها** ويُلغى إنشاء المنتج نفسه.
+        // العرض عند المستخدم: **المنتج يظهر ثانية ثم يختفي تماماً.**
+        allow delete: if belongsToStore(storeId);
+
+        // PUBLIC_PRODUCT_FIELDS — نسخة طبق الأصل من publicProductFields
+        // في lib/models/product.dart. يقارنهما اختبار public_mirror_test.
+        allow create, update: if belongsToStore(storeId) &&
+          request.resource.data.keys().hasOnly([
+            'name',
+            'description',
+            'salePrice',
+            'department',
+            'type',
+            'images',
+            'sizes',
+            'colors',
+            'inStock',
+            'publishedToStore',
+            'updatedAt'
+          ]);
+      }
+
+      // أقسام المحل: اسم وصورة وأصناف — لا شيء داخلي.
+      match /meta/departments {
+        allow read: if true;
+        allow write: if belongsToStore(storeId) &&
+          request.resource.data.keys().hasOnly(['departments', 'updatedAt']);
+      }
+
+      match /meta/storefront {
+        allow read: if true;
+        allow delete: if belongsToStore(storeId);
+
+        // STOREFRONT_FIELDS — نسخة طبق الأصل من storefrontFields
+        // في lib/models/store_settings.dart. يقارنهما نفس الاختبار.
+        allow create, update: if belongsToStore(storeId) &&
+          request.resource.data.keys().hasOnly([
+            'storeName',
+            'tagline',
+            'phone',
+            'facebookUrl',
+            'instagramUrl',
+            'updatedAt'
+          ]);
+      }
+    }
+
+    // ————— الطلبات العامة —————
+    match /publicOrders/{storeId} {
+      allow read, write: if belongsToStore(storeId);
+
+      match /orders/{orderId} {
+        // الزائر ينشئ طلبه ولا يقرأ طلبات غيره ولا يعدّل شيئاً.
+        allow create: if true;
+        allow read, update, delete: if belongsToStore(storeId);
+      }
+
+      match /meta/counter {
+        allow read: if true;
+        // 🔒 الزائر يزيد العدّاد **بواحد فقط**.
+        //
+        // بلا هذا الشرط يستطيع أي زائر أن يقفز بالعدّاد إلى مليون، فتصير
+        // أرقام الطلبات بلا معنى ويحتار صاحب المحل في ترتيبها.
+        allow update: if belongsToStore(storeId) || (
+          request.resource.data.keys().hasOnly(['value']) &&
+          request.resource.data.value is int &&
+          request.resource.data.value <= resource.data.value + 1 &&
+          request.resource.data.value > resource.data.value
+        );
+        allow create: if true;
+      }
+    }
+  }
+}
